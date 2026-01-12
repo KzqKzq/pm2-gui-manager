@@ -1,46 +1,57 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Button, Select, ListBox } from "@heroui/react";
-import { Terminal, Trash2, Pause, Play, ChevronDown } from 'lucide-react';
+import { Terminal, Trash2, Pause, Play } from 'lucide-react';
 import { usePM2 } from '../hooks/usePM2';
+import { useLocation } from 'react-router-dom';
 
 const LogViewer = () => {
+  const location = useLocation();
   const [logs, setLogs] = useState([]);
   const [isPaused, setIsPaused] = useState(false);
   const logsEndRef = useRef(null);
   const { processes } = usePM2(10000); 
-  const [selectedProcessId, setSelectedProcessId] = useState('all');
+  // Get initial selectedProcessId from navigation state, or default to 'all'
+  const [selectedProcessId, setSelectedProcessId] = useState(
+    location.state?.selectedProcessId || 'all'
+  );
 
   useEffect(() => {
     // Setup log listener
     const cleanup = window.electron?.onLog((logEntry) => {
       if (isPaused) return;
       
-      const processId = logEntry.data.process?.pm_id;
-      
-      if (selectedProcessId !== 'all' && processId !== Number(selectedProcessId)) {
-        return;
-      }
-
       setLogs(prev => {
         const newLogs = [...prev, { 
           id: Date.now() + Math.random(), 
           timestamp: new Date(),
           ...logEntry 
         }];
-        return newLogs.slice(-1000); 
+        return newLogs.slice(-2000); // Increased limit to keep more history
       });
     });
 
     return () => {
       if (cleanup) cleanup();
     };
-  }, [selectedProcessId, isPaused]);
+  }, [isPaused]); // Removed selectedProcessId dependency
+
+  const normalizeLog = (log) => (log.data?.process ? log.data : log);
+
+  // Filter logs for display
+  const filteredLogs = logs.filter(log => {
+    const normalized = normalizeLog(log);
+    if (selectedProcessId === 'all') return true;
+    
+    const pid = normalized.process?.pm_id;
+    // Handle both number and string comparison safely
+    return String(pid) === String(selectedProcessId);
+  });
 
   useEffect(() => {
     if (!isPaused && logsEndRef.current) {
       logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [logs, isPaused]);
+  }, [filteredLogs, isPaused]); // Scroll when filtered logs change
 
   const clearLogs = () => setLogs([]);
   const togglePause = () => setIsPaused(!isPaused);
@@ -55,38 +66,30 @@ const LogViewer = () => {
           日志
         </h1>
         <div className="flex items-center gap-3">
-           <Select 
-            className="w-56" 
+          {/* HeroUI v3 Select - using value/onChange pattern */}
+          <Select 
+            className="w-56"
             placeholder="选择进程"
-            selectedKeys={[selectedProcessId]}
-            onSelectionChange={(keys) => {
-                const key = Array.from(keys)[0];
-                if (key) setSelectedProcessId(String(key));
-            }}
+            value={selectedProcessId}
+            onChange={(value) => setSelectedProcessId(value)}
           >
             <Select.Trigger className="bg-white border border-gray-200 text-gray-900 shadow-sm data-[hover=true]:bg-gray-50">
-                <Select.Value className="text-gray-900 font-medium" />
-                <Select.Indicator>
-                    <ChevronDown className="text-gray-400" />
-                </Select.Indicator>
+              <Select.Value />
+              <Select.Indicator />
             </Select.Trigger>
             <Select.Popover className="bg-white border border-gray-200 shadow-lg rounded-xl">
-                <ListBox 
-                    selectionMode="single" 
-                    onAction={(key) => setSelectedProcessId(String(key))}
-                    className="text-gray-700"
-                    itemClasses={{
-                        base: "text-gray-600 data-[hover=true]:bg-gray-100 data-[hover=true]:text-gray-900",
-                        selected: "bg-primary-50 text-primary-700 font-medium"
-                    }}
-                >
-                    <ListBox.Item key="all" textValue="所有进程">所有进程</ListBox.Item>
-                    {processes.map(p => (
-                        <ListBox.Item key={String(p.pm_id)} textValue={p.name}>
-                            {p.name}
-                        </ListBox.Item>
-                    ))}
-                </ListBox>
+              <ListBox>
+                <ListBox.Item id="all" textValue="所有进程">
+                  所有进程
+                  <ListBox.ItemIndicator />
+                </ListBox.Item>
+                {processes.map(p => (
+                  <ListBox.Item key={p.pm_id} id={String(p.pm_id)} textValue={p.name}>
+                    {p.name}
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                ))}
+              </ListBox>
             </Select.Popover>
           </Select>
           
@@ -103,29 +106,32 @@ const LogViewer = () => {
         {/* Note: Keeping log terminal dark for better readability of code/logs */}
         <div className="p-0 font-mono text-sm overflow-auto custom-scrollbar h-full bg-[#1e1e1e]">
           <div className="p-4 space-y-1">
-            {logs.length === 0 && (
+            {filteredLogs.length === 0 && (
                 <div className="flex flex-col items-center justify-center h-full text-zinc-600 pt-20">
                     <Terminal size={48} className="mb-4 opacity-20" />
                     <p>暂无日志显示...</p>
                 </div>
             )}
-            {logs.map(log => (
-              <div key={log.id} className="flex gap-3 hover:bg-white/5 px-2 py-1 rounded transition-colors group">
-                <span className="text-zinc-500 shrink-0 select-none text-xs pt-0.5 font-medium group-hover:text-zinc-400">
-                  {log.timestamp.toLocaleTimeString()}
-                </span>
-                <span className={`shrink-0 w-24 truncate font-bold select-none text-xs pt-0.5 ${
-                  log.data.process ? 'text-blue-400' : 'text-zinc-500'
-                }`}>
-                  {log.data.process?.name || 'System'}
-                </span>
-                <span className={`break-all font-medium ${
-                  log.type === 'err' ? 'text-red-400' : 'text-gray-300'
-                }`}>
-                  {typeof log.data.data === 'string' ? log.data.data : JSON.stringify(log.data.data)}
-                </span>
-              </div>
-            ))}
+            {filteredLogs.map(log => {
+              const normalized = normalizeLog(log);
+              return (
+                <div key={log.id} className="flex gap-3 hover:bg-white/5 px-2 py-1 rounded transition-colors group">
+                  <span className="text-zinc-500 shrink-0 select-none text-xs pt-0.5 font-medium group-hover:text-zinc-400">
+                    {log.timestamp.toLocaleTimeString()}
+                  </span>
+                  <span className={`shrink-0 w-24 truncate font-bold select-none text-xs pt-0.5 ${
+                    normalized.process ? 'text-blue-400' : 'text-zinc-500'
+                  }`}>
+                    {normalized.process?.name || 'System'}
+                  </span>
+                  <span className={`break-all font-medium ${
+                    log.type === 'err' ? 'text-red-400' : 'text-gray-300'
+                  }`}>
+                    {typeof normalized.data === 'string' ? normalized.data : JSON.stringify(normalized.data)}
+                  </span>
+                </div>
+              );
+            })}
             <div ref={logsEndRef} />
           </div>
         </div>
